@@ -1,0 +1,20 @@
+# Install GDAL and Tk with conda using environment.yml first.
+customtkinter==5.2.2
+earthengine-api>=1.6
+geemap>=0.36,<0.39
+geedim==1.9.1
+Flask>=3.1,<4
+numpy>=2
+rasterio>=1.4
+geopandas>=1
+shapely>=2
+pyproj>=3
+Pillow>=11
+requests>=2.32
+pypinyin>=0.55
+tqdm>=4.67
+psutil>=6
+mcp>=1.20,<2
+pandas>=2
+openpyxl>=3.1
+xlrd>=2

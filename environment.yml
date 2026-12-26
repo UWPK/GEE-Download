@@ -1,0 +1,17 @@
+name: gee-tool
+channels:
+  - conda-forge
+dependencies:
+  - python=3.12
+  - pip
+  - tk
+  - gdal
+  - rasterio
+  - geopandas
+  - numpy
+  - shapely
+  - pyproj
+  - pillow
+  - pip:
+      - -r requirements.txt
+      - pytest>=8

@@ -1,0 +1,14 @@
+{
+  "gee_projects": [
+    {
+      "name": "本机项目",
+      "project_id": "",
+      "is_default": true
+    }
+  ],
+  "settings": {
+    "flask_host": "127.0.0.1",
+    "flask_port": 5000,
+    "auto_open_browser": true
+  }
+}

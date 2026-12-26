@@ -1,0 +1,1240 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>GEE 遥感智算平台</title>
+    <!-- Local vendor first. CDN is onerror fallback only (offline exe must not block on network). -->
+    <link rel="stylesheet" href="/static/vendor/fontawesome.min.css?v=1785128990"
+          onerror="this.onerror=null;this.href='https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css';">
+    <link rel="stylesheet" href="/static/vendor/leaflet.css?v=1785128975"
+          onerror="this.onerror=null;this.href='https://unpkg.com/leaflet@1.9.4/dist/leaflet.css';">
+    <script src="/static/vendor/tailwind.js?v=1785128985"
+            onerror="this.onerror=null;var s=document.createElement('script');s.src='https://cdn.tailwindcss.com';s.onload=function(){if(window.__applyTailwindConfig)window.__applyTailwindConfig();};document.head.appendChild(s);"></script>
+    <script src="/static/vendor/leaflet.js?v=1785128978"
+            onerror="this.onerror=null;var s=document.createElement('script');s.src='https://unpkg.com/leaflet@1.9.4/dist/leaflet.js';document.head.appendChild(s);"></script>
+    <script src="/static/vendor/chart.umd.js?v=1785128982"
+            onerror="this.onerror=null;var s=document.createElement('script');s.src='https://cdn.jsdelivr.net/npm/chart.js';document.head.appendChild(s);"></script>
+
+    <script>
+        // vendor 缺失时 tailwind 走异步 CDN 回退，此处直接赋值会 ReferenceError。
+        // 把配置包成函数：主路径（vendor 已同步加载）立即套用，
+        // 回退路径由回退脚本的 onload 调用（见上方 script 标签），两条路都吃到主题。
+        window.__applyTailwindConfig = function () {
+            tailwind.config = {
+                theme: {
+                    extend: {
+                        colors: {
+                            sky1: { /* 晴空蓝 */
+                                50:'#f0f7fc', 100:'#e0effa', 200:'#c4e2f5', 300:'#98cbea',
+                                400:'#6db3de', 500:'#4a9ad0', 600:'#3580b8', 700:'#2a6694', 800:'#204f74',
+                            },
+                            sakura: { /* 薄纱粉 */
+                                50:'#fdf6f9', 100:'#faeef3', 200:'#f5dee8', 300:'#f1dce4',
+                                400:'#e8b8c8', 500:'#d496a8', 600:'#c07890',
+                            },
+                        }
+                    }
+                }
+            };
+        };
+        if (window.tailwind) window.__applyTailwindConfig();
+    </script>
+
+    <style type="text/tailwindcss">
+        body { font-family: 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif; }
+
+        /* 表单控件 */
+        .form-input {
+            @apply w-full min-w-0 border border-slate-200 rounded-lg px-3 py-2 text-sm
+                   focus:outline-none focus:ring-2 focus:ring-sky1-300 focus:border-sky1-300
+                   transition-all bg-white;
+        }
+
+        /* 主按钮 — 晴空蓝 */
+        .btn-primary {
+            @apply bg-sky1-700 hover:bg-sky1-800 text-white font-semibold
+                   py-2.5 px-4 rounded-lg shadow-sm transition-all active:scale-[0.98] text-sm;
+        }
+        /* 次按钮 */
+        .btn-secondary {
+            @apply bg-white border border-gray-200 text-gray-600 hover:bg-gray-50
+                   font-semibold py-2 px-3 rounded-lg shadow-sm transition-all text-sm;
+        }
+
+        /* Section header */
+        .section-header {
+            @apply text-xs font-bold uppercase tracking-wider mb-3 flex items-center gap-2;
+        }
+
+        /* Tab 按钮 */
+        .tab-btn {
+            @apply flex-1 py-2.5 text-xs font-semibold text-slate-600 border-b-2 border-transparent
+                   hover:text-sky1-500 transition-colors;
+        }
+        .tab-btn.active { @apply text-sky1-700 border-sky1-500 bg-sky1-50; }
+
+        /* 步骤卡片 */
+        .step-card {
+            @apply bg-white rounded-xl border border-slate-200 shadow-sm mb-3 overflow-hidden
+                   transition-all duration-200;
+        }
+        .step-card:hover { @apply shadow-md; }
+        .step-card.current { @apply border-sky1-400; }
+
+        /* 步骤内容区（折叠） */
+        .step-body { @apply px-4 pb-4; }
+        .step-body.collapsed { @apply hidden; }
+
+        /* 步骤序号 */
+        .step-num {
+            @apply w-6 h-6 rounded-full bg-sky1-100 text-sky1-700 text-xs flex items-center justify-center font-bold shrink-0;
+        }
+
+        /* 滚动条 */
+        ::-webkit-scrollbar { width: 5px; }
+        ::-webkit-scrollbar-thumb { background: #d4dce8; border-radius: 4px; }
+
+        /* 底部操作栏 */
+        .action-bar {
+            @apply shrink-0 bg-white border-t border-slate-200
+                   px-3 py-2.5 flex flex-wrap gap-2;
+            box-shadow: 0 -4px 12px rgba(0,0,0,0.04);
+        }
+    </style>
+
+    <!-- range 滑动条：自定义把手/轨道（appearance-none 会隐藏默认把手，必须手画） -->
+    <style>
+        body.workbench { height: 100dvh; }
+        .workbench-sidebar { width: min(420px, 46vw); }
+        .tab-content:not(.hidden) { display: flex; flex-direction: column; height: 100%; }
+        .tab-scroll { flex: 1; min-height: 0; overflow-y: auto; }
+        .action-bar > button { min-width: max-content; }
+        .form-input[type="number"], .form-input[type="date"] { font-variant-numeric: tabular-nums; }
+        #inspector-panel { width: min(420px, calc(100% - 5rem)); }
+        #layer-control { width: min(16rem, calc(100% - 1rem)); max-height: min(300px, calc(100% - 1rem)); }
+        #layer-control:not(.hidden) { display: flex; flex-direction: column; }
+        #layer-panel-handle { cursor: grab; touch-action: none; user-select: none; }
+        #layer-panel-handle:active { cursor: grabbing; }
+
+        @media (max-width: 720px) {
+            body.workbench { flex-direction: column; }
+            .workbench > .workbench-sidebar { width: 100%; height: 60%; }
+            #inspector-panel { left: .75rem; bottom: .75rem; width: calc(100% - 1.5rem); max-height: calc(100% - 1.5rem); overflow-y: auto; }
+        }
+
+        input[type="range"] {
+            -webkit-appearance: none;
+            appearance: none;
+            background: transparent;
+        }
+        /* WebKit/Blink 轨道：8px 高、圆角、浅灰 */
+        input[type="range"]::-webkit-slider-runnable-track {
+            height: 8px;
+            border-radius: 4px;
+            background: #e5e7eb;
+        }
+        /* WebKit/Blink 把手：16px 圆形、晴空蓝、白边、垂直居中于轨道 */
+        input[type="range"]::-webkit-slider-thumb {
+            -webkit-appearance: none;
+            appearance: none;
+            width: 16px;
+            height: 16px;
+            border-radius: 50%;
+            background: #4a9ad0;
+            border: 2px solid #ffffff;
+            box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
+            margin-top: -4px; /* (16-8)/2，垂直居中 */
+            cursor: pointer;
+            transition: background-color 0.15s;
+        }
+        input[type="range"]::-webkit-slider-thumb:hover {
+            background: #2a6694;
+        }
+        /* Firefox 轨道/把手 */
+        input[type="range"]::-moz-range-track {
+            height: 8px;
+            border-radius: 4px;
+            background: #e5e7eb;
+        }
+        input[type="range"]::-moz-range-thumb {
+            width: 16px;
+            height: 16px;
+            border-radius: 50%;
+            background: #4a9ad0;
+            border: 2px solid #ffffff;
+            box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
+            cursor: pointer;
+            transition: background-color 0.15s;
+        }
+        input[type="range"]::-moz-range-thumb:hover {
+            background: #2a6694;
+        }
+    </style>
+</head>
+<body class="workbench flex h-screen bg-sky1-50 overflow-hidden">
+
+    <!-- ==================== 左侧面板 ==================== -->
+    <div class="workbench-sidebar flex flex-col bg-slate-50 border-r border-slate-200 z-20 shrink-0 h-full">
+
+        <!-- 标题栏 -->
+        <div class="bg-sky1-700 text-white px-4 py-3 shrink-0 flex items-center justify-between">
+            <div>
+                <h1 class="text-base font-bold flex items-center gap-2">
+                    <i class="fa-solid fa-satellite-dish text-sky1-100"></i> 遥感智算云工作站
+                </h1>
+            </div>
+            <div class="flex items-center gap-1">
+                <button onclick="uiController.showTaskCenter()" class="text-white/80 hover:text-white hover:bg-white/15 p-2 rounded-lg transition-colors" title="任务中心">
+                    <i class="fa-solid fa-list-check text-lg"></i>
+                </button>
+                <button onclick="uiController.showPathSettings()" class="text-white/80 hover:text-white hover:bg-white/15 p-2 rounded-lg transition-colors" title="下载路径设置">
+                    <i class="fa-solid fa-gear text-lg"></i>
+                </button>
+            </div>
+        </div>
+
+        <!-- 公用 ROI 区域 -->
+        <div class="bg-sky1-50/60 px-4 py-2 border-b border-sky1-100 shrink-0">
+            <div class="section-header text-sky1-600"><i class="fa-solid fa-map-location-dot"></i> 研究区域 (ROI)</div>
+            <div class="space-y-2">
+                <div class="grid grid-cols-3 gap-2">
+                    <input type="text" id="province" placeholder="省" class="form-input text-xs py-1.5">
+                    <input type="text" id="city" placeholder="市" class="form-input text-xs py-1.5">
+                    <input type="text" id="county" placeholder="县" class="form-input text-xs py-1.5">
+                </div>
+                <div class="grid grid-cols-2 gap-2">
+                    <input type="text" id="asset_id" placeholder="GEE Asset ID" class="form-input text-[11px] py-1.5">
+                    <input type="text" id="local_shp" placeholder="本地 SHP 路径" class="form-input text-[11px] py-1.5">
+                </div>
+                <button onclick="uiController.previewROI()" class="btn-secondary w-full flex justify-center items-center gap-2 text-sky1-600 border-sky1-200 hover:bg-sky1-50 py-1.5 text-xs">
+                    <i class="fa-solid fa-check"></i> 加载 / 预览矢量
+                </button>
+            </div>
+        </div>
+
+        <!-- Tabs 切换 -->
+        <div class="flex shrink-0 border-b border-slate-200 bg-white">
+            <button class="tab-btn active" onclick="uiController.switchTab(1)" id="tab-btn-1">
+                <i class="fa-solid fa-chart-line mr-1"></i> 时序分析
+            </button>
+            <button class="tab-btn" onclick="uiController.switchTab(2)" id="tab-btn-2">
+                <i class="fa-solid fa-image mr-1"></i> 单景下载
+            </button>
+            <button class="tab-btn" onclick="uiController.switchTab(3)" id="tab-btn-3">
+                <i class="fa-solid fa-layer-group mr-1"></i> 土地覆盖
+            </button>
+            <button class="tab-btn" onclick="uiController.switchTab(4)" id="tab-btn-4">
+                <i class="fa-solid fa-globe mr-1"></i> 在线影像
+            </button>
+        </div>
+
+        <!-- ==================== 功能面板 ==================== -->
+        <div class="flex-1 min-h-0">
+
+            <!-- ==================== TAB 1: 时序分析 ==================== -->
+            <div id="tab-content-1" class="tab-content">
+                <div class="tab-scroll p-4">
+                    <!-- ① 产品选择 -->
+                    <div class="step-card current" data-step="source">
+                        <div class="flex items-center justify-between px-4 py-3 cursor-pointer hover:bg-sky1-50/50 transition-colors" onclick="toggleStep(this)">
+                            <div class="flex items-center gap-2.5">
+                                <span class="step-num">1</span>
+                                <span class="text-sm font-semibold text-gray-700"><i class="fa-solid fa-database text-sky1-400 mr-1.5"></i>产品选择</span>
+                            </div>
+                            <i class="fa-solid fa-chevron-down text-gray-300 text-xs transition-transform duration-200 step-chevron"></i>
+                        </div>
+                        <div class="step-body">
+                            <!-- 产品族切换 -->
+                            <div class="grid grid-cols-3 gap-2 mb-3">
+                                <button type="button" data-timeseries-family="optical" onclick="uiController.selectTimeSeriesFamily('optical')" class="border border-sky1-400 bg-sky1-50 text-sky1-700 px-2 py-2 rounded-lg text-left transition-colors">
+                                    <span class="block text-xs font-semibold">中分辨率光学</span><span class="block mt-0.5 text-[11px] text-sky1-400 whitespace-nowrap">Landsat/S2/HLS</span>
+                                </button>
+                                <button type="button" data-timeseries-family="sar" onclick="uiController.selectTimeSeriesFamily('sar')" class="border border-gray-200 bg-white text-gray-500 px-2 py-2 rounded-lg text-left transition-colors hover:border-sky1-300">
+                                    <span class="block text-xs font-semibold">SAR</span><span class="block mt-0.5 text-[11px] text-slate-600">Sentinel-1</span>
+                                </button>
+                                <button type="button" data-timeseries-family="modis" onclick="uiController.selectTimeSeriesFamily('modis')" class="border border-gray-200 bg-white text-gray-500 px-2 py-2 rounded-lg text-left transition-colors hover:border-sky1-300">
+                                    <span class="block text-xs font-semibold">MODIS</span><span class="block mt-0.5 text-[11px] text-slate-600">250 – 1000 m</span>
+                                </button>
+                            </div>
+                            <div class="flex items-center gap-1.5 mb-3">
+                                <select id="ts-preset-select" class="form-input text-xs py-1.5 flex-1">
+                                    <option value="">参数模板…</option>
+                                </select>
+                                <button type="button" onclick="uiController.applySelectedPreset()" class="btn-secondary text-[11px] py-1.5 px-2" title="加载模板">加载</button>
+                                <button type="button" onclick="uiController.saveCurrentPreset()" class="btn-secondary text-[11px] py-1.5 px-2" title="保存当前参数为模板">保存</button>
+                                <button type="button" onclick="uiController.deleteSelectedPreset()" class="btn-secondary text-[11px] py-1.5 px-2 text-red-500" title="删除选中模板">删除</button>
+                            </div>
+                            <!-- 光学/SAR 数据源（条件显示） -->
+                            <div id="timeseries-highres-panel" class="mt-3 space-y-0">
+                                <div id="data-source-section">
+                                    <label id="timeseries-source-label" class="block text-xs font-medium text-gray-600 mb-1">数据源</label>
+                                    <select id="data_source" onchange="uiController.onDataSourceChange()" class="form-input text-xs py-1.5">
+                                        <option value="Landsat原始数据">Landsat 原始数据</option>
+                                        <option value="LandsatComposite">Landsat 年度合成</option>
+                                        <option value="Sentinel-2">Sentinel-2 (哨兵2号)</option>
+                                        <option value="Sentinel-1">Sentinel-1 SAR (哨兵1号)</option>
+                                        <option value="HLSL30">HLSL30</option>
+                                        <option value="HLSS30">HLSS30</option>
+                                        <option value="HLS融合">HLS 融合</option>
+                                    </select>
+                                </div>
+                                <!-- Landsat 卫星选择 -->
+                                <div id="landsat-missions-container" class="mt-2 p-2 bg-sky1-50 rounded-lg border border-sky1-100">
+                                    <label class="block text-[11px] font-semibold text-sky1-700 mb-1.5"><i class="fa-solid fa-satellite"></i> Landsat 卫星</label>
+                                    <div class="grid grid-cols-4 gap-1.5 text-xs">
+                                        <label class="flex gap-1 items-center text-gray-600"><input type="checkbox" value="L9" class="landsat-mission-cb rounded text-sky1-500" checked> L9</label>
+                                        <label class="flex gap-1 items-center text-gray-600"><input type="checkbox" value="L8" class="landsat-mission-cb rounded text-sky1-500" checked> L8</label>
+                                        <label class="flex gap-1 items-center text-gray-600"><input type="checkbox" value="L7" class="landsat-mission-cb rounded text-sky1-500"> L7</label>
+                                        <label class="flex gap-1 items-center text-gray-600"><input type="checkbox" value="L5" class="landsat-mission-cb rounded text-sky1-500"> L5</label>
+                                    </div>
+                                    <p class="text-[11px] text-sky1-500 mt-1 leading-tight">L9: 2021-, L8: 2013-, L7: 1999-2022, L5: 1984-2012</p>
+                                </div>
+                                <!-- Sentinel-2 卫星选择 -->
+                                <div id="sentinel2-missions-container" class="hidden mt-2 p-2 bg-emerald-50 rounded-lg border border-emerald-100">
+                                    <label class="block text-[11px] font-semibold text-emerald-700 mb-1.5"><i class="fa-solid fa-satellite"></i> Sentinel-2 卫星</label>
+                                    <div class="grid grid-cols-3 gap-1.5 text-xs">
+                                        <label class="flex gap-1 items-center text-gray-600"><input type="checkbox" value="S2A" class="sentinel2-mission-cb rounded text-emerald-500" checked> S2A</label>
+                                        <label class="flex gap-1 items-center text-gray-600"><input type="checkbox" value="S2B" class="sentinel2-mission-cb rounded text-emerald-500" checked> S2B</label>
+                                        <label class="flex gap-1 items-center text-gray-600"><input type="checkbox" value="S2C" class="sentinel2-mission-cb rounded text-emerald-500"> S2C</label>
+                                    </div>
+                                    <p class="text-[11px] text-emerald-500 mt-1">S2A: 2015-, S2B: 2017-, S2C: 2024-</p>
+                                </div>
+                            </div>
+
+                            <!-- MODIS 产品（条件显示） -->
+                            <div id="timeseries-modis-panel" class="hidden mt-3 space-y-2">
+                                <label class="block text-xs font-medium text-gray-600 mb-1">MODIS 数据产品</label>
+                                <select id="modis_product" class="form-input text-xs py-1.5"><option value="vegetation">植被指数 (MOD13Q1)</option></select>
+                                <div id="modis_product_cards" class="grid grid-cols-2 gap-1.5"></div>
+                                <p id="modis_product_info" class="text-[11px] text-slate-600"></p>
+                                <div id="modis_variant_row" class="hidden"><label class="block text-xs font-medium text-gray-600 mb-1">传感器</label><select id="modis_variant" class="form-input text-xs py-1.5"></select></div>
+                                <div><label class="block text-xs font-medium text-gray-600 mb-1">导出波段</label><div id="modis_bands" class="pt-1"></div></div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- ② 时间配置 -->
+                    <div class="step-card" data-step="time">
+                        <div class="flex items-center justify-between px-4 py-3 cursor-pointer hover:bg-indigo-50/50 transition-colors" onclick="toggleStep(this)">
+                            <div class="flex items-center gap-2.5">
+                                <span class="step-num">2</span>
+                                <span class="text-sm font-semibold text-gray-700"><i class="fa-solid fa-calendar text-indigo-400 mr-1.5"></i>时间配置</span>
+                            </div>
+                            <i class="fa-solid fa-chevron-down text-gray-300 text-xs transition-transform duration-200 step-chevron"></i>
+                        </div>
+                        <div class="step-body">
+                            <!-- 光学/SAR 时间配置 -->
+                            <div id="ts-highres-time">
+                                <div class="grid grid-cols-2 gap-2 mb-2">
+                                    <div><label class="block text-[11px] text-gray-500 mb-0.5">合成算法</label>
+                                        <select id="composite_method" onchange="uiController.toggleBapOptions()" class="form-input text-xs py-1.5">
+                                            <option value="Median">Median (中值)</option><option value="Mean">Mean (均值)</option><option value="Min">Min (最小值)</option><option value="Medoid">Medoid (中心元)</option><option value="qualityMosaic">qualityMosaic (去云)</option><option value="BAP">BAP (最佳可用像元)</option>
+                                        </select>
+                                    </div>
+                                    <div><label class="block text-[11px] text-gray-500 mb-0.5">粒度</label>
+                                        <select id="time_granularity" class="form-input text-xs py-1.5">
+                                            <option value="按年度">按年度</option><option value="按月度">按月度</option><option value="多年合成">多年合成</option>
+                                        </select>
+                                    </div>
+                                </div>
+                                <div id="bap-options" class="hidden bg-indigo-50 p-2.5 rounded-lg mb-2 text-xs">
+                                    <p class="text-gray-600 mb-2">BAP 支持 Landsat 原始数据和 Sentinel-2。日期留空使用每个合成窗口的中心日期。</p>
+                                    <label>目标日期 <input id="bap_target_date" placeholder="MM-DD 或 YYYY-MM-DD" class="form-input text-xs"></label>
+                                    <div class="grid grid-cols-2 gap-2 mt-2">
+                                        <label>时间权重 <input id="bap_date_weight" type="number" min="0" step="0.05" value="0.35" class="form-input text-xs"></label>
+                                        <label>云距离权重 <input id="bap_cloud_weight" type="number" min="0" step="0.05" value="0.30" class="form-input text-xs"></label>
+                                        <label>大气质量权重 <input id="bap_atmosphere_weight" type="number" min="0" step="0.05" value="0.25" class="form-input text-xs"></label>
+                                        <label>传感器权重 <input id="bap_sensor_weight" type="number" min="0" step="0.05" value="0.10" class="form-input text-xs"></label>
+                                        <label>云距离阈值（米） <input id="bap_cloud_distance_m" type="number" min="1" max="10000" value="1500" class="form-input text-xs"></label>
+                                    </div>
+                                    <div class="flex flex-wrap gap-3 mt-2">
+                                        <label><input class="bap-output" type="checkbox" value="bap_date"> 观测日期</label>
+                                        <label><input class="bap-output" type="checkbox" value="bap_score"> 质量得分</label>
+                                        <label><input class="bap-output" type="checkbox" value="bap_sensor"> 传感器</label>
+                                    </div>
+                                    <p class="text-gray-500 mt-1">影像下载时辅助波段单独导出为 Float32；日期为自 1970-01-01 起的天数。</p>
+                                </div>
+                                <div class="flex items-center gap-3 mb-2">
+                                    <label class="flex items-center gap-1 text-xs cursor-pointer"><input type="radio" name="time_mode" value="year_month" checked class="text-indigo-500" onchange="uiController.toggleTimeMode()"><span class="text-gray-500">年/月</span></label>
+                                    <label class="flex items-center gap-1 text-xs cursor-pointer"><input type="radio" name="time_mode" value="date_range" class="text-indigo-500" onchange="uiController.toggleTimeMode()"><span class="text-gray-500">精细日期</span></label>
+                                </div>
+                                <div id="year-month-mode" class="bg-indigo-50/50 p-2.5 rounded-lg border border-indigo-100 mb-2">
+                                    <div class="flex justify-between items-center mb-1.5"><span class="text-[11px] font-bold text-gray-500 whitespace-nowrap shrink-0">年份</span>
+                                        <div class="flex items-center gap-1"><input type="number" id="start_year" value="2023" min="1985" max="2026" class="form-input !w-20 text-center text-xs py-1"><span class="text-gray-300">–</span><input type="number" id="end_year" value="2023" min="1985" max="2026" class="form-input !w-20 text-center text-xs py-1"></div>
+                                    </div>
+                                    <div class="flex justify-between items-center mb-1.5"><span class="text-[11px] font-bold text-gray-500 whitespace-nowrap shrink-0">月份</span>
+                                        <div class="flex items-center gap-1"><input type="number" id="start_month" value="5" min="1" max="12" class="form-input !w-16 text-center text-xs py-1"><span class="text-gray-300">–</span><input type="number" id="end_month" value="9" min="1" max="12" class="form-input !w-16 text-center text-xs py-1"></div>
+                                    </div>
+                                    <div id="year-step-container" class="flex justify-between items-center"><span class="text-[11px] font-bold text-gray-500 whitespace-nowrap shrink-0">年份间隔</span>
+                                        <input type="number" id="year_step" value="1" min="1" class="form-input !w-16 text-center text-xs py-1">
+                                    </div>
+                                </div>
+                                <div id="date-range-mode" class="hidden bg-indigo-50 p-2.5 rounded-lg border border-indigo-200 mb-2">
+                                    <div class="flex items-center justify-between gap-2 mb-1"><span class="text-[11px] font-bold text-indigo-600 whitespace-nowrap shrink-0">日期范围</span>
+                                        <span class="text-[11px] text-indigo-400 text-right">将该日期范围内的所有影像合成为一幅</span></div>
+                                    <div class="flex items-center gap-1"><input type="date" id="ts_start_date" value="2023-05-01" class="form-input text-[11px] !w-36 py-1"><span class="text-gray-300">→</span><input type="date" id="ts_end_date" value="2023-09-30" class="form-input text-[11px] !w-36 py-1"></div>
+                                </div>
+                                <label class="flex items-center gap-2 text-xs text-gray-500 cursor-pointer" id="continuous-label">
+                                    <input type="checkbox" id="is_continuous" class="rounded text-indigo-500"> 连续时间序列
+                                </label>
+                            </div>
+
+                            <!-- MODIS 时间配置（条件显示） -->
+                            <div id="modis-time-config" class="hidden space-y-2">
+                                <div class="grid grid-cols-2 gap-2 mb-2">
+                                    <div><label class="block text-[11px] text-gray-500 mb-0.5">合成算法</label><select id="modis_composite_method" class="form-input text-xs py-1.5"></select></div>
+                                    <div><label class="block text-[11px] text-gray-500 mb-0.5">粒度</label>
+                                        <select id="modis_time_granularity" class="form-input text-xs py-1.5"><option value="按年度">按年度</option><option value="按月度">按月度</option><option value="多年合成">多年合成</option></select>
+                                    </div>
+                                </div>
+                                <div class="flex items-center gap-3 mb-2">
+                                    <label class="flex items-center gap-1 text-xs cursor-pointer"><input type="radio" name="modis_time_mode" value="year_month" checked class="text-indigo-500" onchange="uiController.updateModisTimeMode()"><span class="text-gray-500">年/月</span></label>
+                                    <label class="flex items-center gap-1 text-xs cursor-pointer"><input type="radio" name="modis_time_mode" value="date_range" class="text-indigo-500" onchange="uiController.updateModisTimeMode()"><span class="text-gray-500">精细日期</span></label>
+                                </div>
+                                <div id="modis-year-month-mode" class="bg-indigo-50/50 p-2.5 rounded-lg border border-indigo-100 mb-2">
+                                    <div class="flex justify-between items-center mb-1.5"><span class="text-[11px] font-bold text-gray-500 whitespace-nowrap shrink-0">年份</span>
+                                        <div class="flex items-center gap-1"><input type="number" id="modis_start_year" value="2023" min="2000" max="2026" class="form-input !w-20 text-center text-xs py-1"><span class="text-gray-300">–</span><input type="number" id="modis_end_year" value="2023" min="2000" max="2026" class="form-input !w-20 text-center text-xs py-1"></div>
+                                    </div>
+                                    <div class="flex justify-between items-center mb-1.5"><span class="text-[11px] font-bold text-gray-500 whitespace-nowrap shrink-0">月份</span>
+                                        <div class="flex items-center gap-1"><input type="number" id="modis_start_month" value="5" min="1" max="12" class="form-input !w-16 text-center text-xs py-1"><span class="text-gray-300">–</span><input type="number" id="modis_end_month" value="9" min="1" max="12" class="form-input !w-16 text-center text-xs py-1"></div>
+                                    </div>
+                                    <div id="modis-year-step-container" class="flex justify-between items-center"><span class="text-[11px] font-bold text-gray-500 whitespace-nowrap shrink-0">年份间隔</span>
+                                        <input type="number" id="modis_year_step" value="1" min="1" class="form-input !w-16 text-center text-xs py-1">
+                                    </div>
+                                </div>
+                                <div id="modis-date-range-mode" class="hidden bg-indigo-50 p-2.5 rounded-lg border border-indigo-200 mb-2">
+                                    <div class="flex items-center justify-between gap-2 mb-1"><span class="text-[11px] font-bold text-indigo-600 whitespace-nowrap shrink-0">日期范围</span>
+                                        <span class="text-[11px] text-indigo-400 text-right">将该日期范围内的所有影像合成为一幅</span></div>
+                                    <div class="flex items-center gap-1"><input type="date" id="modis_start_date" value="2023-05-01" class="form-input text-[11px] !w-36 py-1"><span class="text-gray-300">→</span><input type="date" id="modis_end_date" value="2023-09-30" class="form-input text-[11px] !w-36 py-1"></div>
+                                </div>
+                                <label class="flex items-center gap-2 text-xs text-gray-500 cursor-pointer" id="modis-continuous-label">
+                                    <input type="checkbox" id="modis_is_continuous" class="rounded text-indigo-500"> 连续时间序列
+                                </label>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- ③ 质量控制 -->
+                    <div class="step-card" data-step="quality">
+                        <div class="flex items-center justify-between px-4 py-3 cursor-pointer hover:bg-cyan-50/50 transition-colors" onclick="toggleStep(this)">
+                            <div class="flex items-center gap-2.5">
+                                <span class="step-num">3</span>
+                                <span class="text-sm font-semibold text-gray-700"><i class="fa-solid fa-shield-halved text-cyan-400 mr-1.5"></i>质量控制</span>
+                            </div>
+                            <i class="fa-solid fa-chevron-down text-gray-300 text-xs transition-transform duration-200 step-chevron"></i>
+                        </div>
+                        <div class="step-body">
+                            <!-- 光学/SAR 云量筛选 -->
+                            <div id="cloud-filter-section">
+                                <div class="mb-2">
+                                    <div class="flex justify-between text-[11px] text-gray-500 mb-1"><span>最大云量</span><span id="ts_cloud_label">100%</span></div>
+                                    <input type="range" id="ts_max_cloud" min="0" max="100" value="100" class="w-full h-5 bg-gray-200 rounded-lg appearance-none cursor-pointer" oninput="document.getElementById('ts_cloud_label').innerText = this.value + '%'">
+                                    <p class="text-[11px] text-slate-600 mt-0.5">低于此值的影像参与合成 (100% = 不筛选)</p>
+                                </div>
+                                <!-- Landsat QA 掩膜 -->
+                                <div id="landsat-qa-container" class="p-2 bg-amber-50 rounded-lg border border-amber-100 mb-2">
+                                    <label class="block text-[11px] font-semibold text-amber-700 mb-1"><i class="fa-solid fa-filter"></i> Landsat QA 掩膜</label>
+                                    <div class="grid grid-cols-4 gap-1 text-xs">
+                                        <label class="flex gap-1 items-center text-gray-600"><input type="checkbox" id="qa_cloud" class="rounded text-amber-500" checked> 云</label>
+                                        <label class="flex gap-1 items-center text-gray-600"><input type="checkbox" id="qa_cloud_shadow" class="rounded text-amber-500" checked> 云影</label>
+                                        <label class="flex gap-1 items-center text-gray-600"><input type="checkbox" id="qa_cirrus" class="rounded text-amber-500" checked> 卷云</label>
+                                        <label class="flex gap-1 items-center text-gray-600"><input type="checkbox" id="qa_dilated_cloud" class="rounded text-amber-500" checked> 扩散云</label>
+                                        <label class="flex gap-1 items-center text-gray-600"><input type="checkbox" id="qa_snow" class="rounded text-amber-500"> 积雪</label>
+                                    </div>
+                                </div>
+                                <!-- Cloud Score Plus -->
+                                <div id="sentinel2-cs-container" class="hidden p-2 bg-blue-50 rounded-lg border border-blue-100 mb-2">
+                                    <label class="block text-[11px] font-semibold text-blue-700 mb-1"><i class="fa-solid fa-sliders"></i> Cloud Score Plus 阈值</label>
+                                    <div class="flex items-center gap-2"><input type="range" id="s2_cloud_threshold" min="0" max="100" step="5" value="60" class="flex-1 h-5 bg-gray-200 rounded-lg appearance-none cursor-pointer" oninput="document.getElementById('s2_cloud_score_label').innerText = this.value + '%'"><span id="s2_cloud_score_label" class="text-[11px] text-blue-600 w-8">60%</span></div>
+                                    <p class="text-[11px] text-blue-400 mt-0.5">阈值越大越严格</p>
+                                </div>
+                                <!-- HLS Fmask -->
+                                <div id="hls-fmask-container" class="hidden p-2 bg-teal-50 rounded-lg border border-teal-100 mb-2">
+                                    <label class="block text-[11px] font-semibold text-teal-700 mb-1"><i class="fa-solid fa-filter"></i> HLS Fmask 掩膜</label>
+                                    <div class="grid grid-cols-3 gap-1 text-xs">
+                                        <label class="flex gap-1 items-center text-gray-600"><input type="checkbox" id="hls_cloud" class="rounded text-teal-500" checked> 云</label>
+                                        <label class="flex gap-1 items-center text-gray-600"><input type="checkbox" id="hls_cloud_shadow" class="rounded text-teal-500" checked> 云影</label>
+                                        <label class="flex gap-1 items-center text-gray-600"><input type="checkbox" id="hls_snow" class="rounded text-teal-500" checked> 积雪</label>
+                                        <label class="flex gap-1 items-center text-gray-600"><input type="checkbox" id="hls_adjacent" class="rounded text-teal-500" checked> 临近云</label>
+                                        <label class="flex gap-1 items-center text-gray-600"><input type="checkbox" id="hls_water" class="rounded text-teal-500"> 水体</label>
+                                    </div>
+                                </div>
+                                <!-- SAR 参数 -->
+                                <div id="sentinel1-options-container" class="hidden p-2 bg-purple-50 rounded-lg border border-purple-100">
+                                    <label class="block text-[11px] font-semibold text-purple-700 mb-1"><i class="fa-solid fa-broadcast-tower"></i> Sentinel-1 SAR</label>
+                                    <div class="grid grid-cols-2 gap-1.5 text-[11px]">
+                                        <div><label class="text-gray-500 mb-0.5 block">模式</label><select id="s1_instrument_mode" class="form-input text-[11px] py-1"><option value="IW" selected>IW</option><option value="EW">EW</option><option value="SM">SM</option></select></div>
+                                        <div><label class="text-gray-500 mb-0.5 block">轨道</label><select id="s1_orbit_pass" class="form-input text-[11px] py-1"><option value="">全部</option><option value="ASCENDING">升轨</option><option value="DESCENDING">降轨</option></select></div>
+                                        <div><label class="text-gray-500 mb-0.5 block">极化</label><select id="s1_polarization" class="form-input text-[11px] py-1"><option value="DV" selected>VV+VH</option><option value="SV">VV</option></select></div>
+                                        <div><label class="text-gray-500 mb-0.5 block">滤波 (m)</label><input type="number" id="s1_speckle_radius" value="30" min="5" max="100" class="form-input text-[11px] py-1"></div>
+                                    </div>
+                                </div>
+                            </div>
+                            <!-- MODIS 质量控制（条件显示） -->
+                            <div id="modis-quality-filter-section" class="hidden">
+                                <div id="modis_quality_control_group">
+                                    <div class="text-[11px] text-gray-500 mb-1">保留质量等级</div>
+                                    <div id="modis_quality_options" class="rounded-lg border border-gray-100 bg-gray-50 p-2 text-xs"></div>
+                                    <p id="modis_quality_hint" class="text-[11px] text-slate-600 mt-1"></p>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- ④ 导出设置 -->
+                    <div class="step-card" data-step="export">
+                        <div class="flex items-center justify-between px-4 py-3 cursor-pointer hover:bg-amber-50/50 transition-colors" onclick="toggleStep(this)">
+                            <div class="flex items-center gap-2.5">
+                                <span class="step-num">4</span>
+                                <span class="text-sm font-semibold text-gray-700"><i class="fa-solid fa-file-export text-amber-400 mr-1.5"></i>导出设置</span>
+                            </div>
+                            <i class="fa-solid fa-chevron-down text-gray-300 text-xs transition-transform duration-200 step-chevron"></i>
+                        </div>
+                        <div class="step-body">
+                            <!-- 光学/SAR 导出 -->
+                            <div id="ts-highres-export">
+                                <div id="band-container" class="grid grid-cols-4 gap-1.5 text-xs mb-2"></div>
+                                <div id="band-help" class="hidden mt-1 p-2 bg-gray-50 border border-gray-100 rounded-lg text-[11px] space-y-0.5 mb-2"></div>
+                                <div class="flex justify-between items-center mb-1.5">
+                                    <label class="flex items-center gap-1.5 text-xs text-gray-600 cursor-pointer"><input type="checkbox" id="split_tiles" title="断点续传 / 大范围稳妥开关，不是加速选项。实测比不勾时慢约 1.7×。" class="rounded text-amber-500" checked onchange="uiController.toggleTileOptions()"> 分块下载</label>
+                                    <div id="tile_options" class="flex items-center gap-1 text-[11px]"><span class="text-gray-400 whitespace-nowrap">Grid</span><input type="number" id="tile_rows" value="2" min="1" max="10" class="form-input !w-12 text-center text-[11px] py-0.5 px-0"><span class="text-gray-300">×</span><input type="number" id="tile_cols" value="2" min="1" max="10" class="form-input !w-12 text-center text-[11px] py-0.5 px-0"></div>
+                                </div>
+                                <label class="flex items-center gap-1.5 text-xs text-gray-600 cursor-pointer mb-2"><input type="checkbox" id="merge_bands" class="rounded text-amber-500" checked> 合并为多波段文件</label>
+                                <div class="pt-2 border-t border-gray-100 space-y-1.5">
+                                    <div class="flex items-center justify-between gap-2"><label class="text-[11px] text-gray-500 whitespace-nowrap shrink-0" for="reflectance_dtype">反射率输出</label>
+                                        <select id="reflectance_dtype" class="form-input text-[11px] py-1 !w-36"><option value="int16" selected>Int16 ×10000</option><option value="float32">Float32</option></select>
+                                    </div>
+                                    <div class="flex items-center justify-between gap-2"><label class="text-[11px] text-gray-500 whitespace-nowrap shrink-0" for="index_dtype">指数输出</label>
+                                        <select id="index_dtype" class="form-input text-[11px] py-1 !w-36" onchange="uiController.updateScaleHint()"><option value="float32" selected>Float32</option><option value="int16">Int16 定标</option></select>
+                                    </div>
+                                    <p class="text-[11px] text-slate-600">反射率按 Int16 ×10000 定标。包含 SAR 或热红外 TIR 的影像使用 Float32，以保留原始量纲。时序定标系数写进文件名如 <code class="bg-gray-100 px-0.5 rounded">_x10000</code> 和 GeoTIFF 元数据。</p>
+                                    <div id="index_scale_hint" class="hidden text-[11px] text-amber-600 bg-amber-50 border border-amber-100 rounded-lg px-2 py-1"></div>
+                                </div>
+                            </div>
+                            <!-- MODIS 导出（条件显示） -->
+                            <div id="modis-export" class="hidden space-y-2">
+                                <label class="flex items-center gap-1.5 text-xs text-gray-600"><input id="modis_merge_bands" type="checkbox" checked class="rounded text-amber-500"> 合并波段为多波段 GeoTIFF</label>
+                                <label class="flex items-center gap-1.5 text-xs text-gray-600"><input id="modis_split_tiles" title="断点续传 / 大范围稳妥开关，不是加速选项。实测比不勾时慢约 1.7×。" type="checkbox" class="rounded text-amber-500"> 分块下载</label>
+                                <div class="grid grid-cols-2 gap-2"><div><label class="block text-[11px] text-gray-500 mb-0.5">分块行数</label><input id="modis_tile_rows" type="number" min="1" max="10" value="2" class="form-input !w-12 text-xs py-1"></div><div><label class="block text-[11px] text-gray-500 mb-0.5">分块列数</label><input id="modis_tile_cols" type="number" min="1" max="10" value="2" class="form-input !w-12 text-xs py-1"></div></div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- ⑤ 指数选择 -->
+                    <div class="step-card" data-step="index">
+                        <div class="flex items-center justify-between px-4 py-3 cursor-pointer hover:bg-purple-50/50 transition-colors" onclick="toggleStep(this)">
+                            <div class="flex items-center gap-2.5">
+                                <span class="step-num">5</span>
+                                <span class="text-sm font-semibold text-gray-700"><i class="fa-solid fa-calculator text-purple-400 mr-1.5"></i>指数选择</span>
+                            </div>
+                            <i class="fa-solid fa-chevron-down text-gray-300 text-xs transition-transform duration-200 step-chevron"></i>
+                        </div>
+                        <div class="step-body">
+                            <div class="grid grid-cols-3 gap-1.5 text-xs mb-3">
+                                <label class="flex gap-1 items-center text-gray-600"><input type="checkbox" value="NDVI" class="idx-cb rounded text-purple-500"> NDVI</label>
+                                <label class="flex gap-1 items-center text-gray-600"><input type="checkbox" value="NDWI" class="idx-cb rounded text-purple-500"> NDWI</label>
+                                <label class="flex gap-1 items-center text-gray-600"><input type="checkbox" value="MNDWI" class="idx-cb rounded text-purple-500"> MNDWI</label>
+                                <label class="flex gap-1 items-center text-gray-600"><input type="checkbox" value="NDBI" class="idx-cb rounded text-purple-500"> NDBI</label>
+                                <label class="flex gap-1 items-center text-gray-600"><input type="checkbox" value="NDBSI" class="idx-cb rounded text-purple-500"> NDBSI</label>
+                                <label class="flex gap-1 items-center text-gray-600"><input type="checkbox" value="NDSLI" class="idx-cb rounded text-purple-500"> NDSLI</label>
+                                <label class="flex gap-1 items-center text-gray-600"><input type="checkbox" value="WET" class="idx-cb rounded text-purple-500"> WET</label>
+                                <label class="flex gap-1 items-center text-gray-600"><input type="checkbox" value="RVI" class="idx-cb rounded text-purple-500"> RVI</label>
+                                <label class="flex gap-1 items-center text-gray-600"><input type="checkbox" value="DVI" class="idx-cb rounded text-purple-500"> DVI</label>
+                                <label class="flex gap-1 items-center text-gray-600"><input type="checkbox" value="FVC" class="idx-cb rounded text-purple-500"> FVC</label>
+                                <label class="flex gap-1 items-center text-gray-600"><input type="checkbox" value="LST" class="idx-cb rounded text-purple-500"> LST</label>
+                                <label class="flex gap-1 items-center text-gray-600"><input type="checkbox" value="LST_RTE" class="idx-cb rounded text-purple-500"> LST_RTE</label>
+                                <label class="flex gap-1 items-center text-gray-600"><input type="checkbox" value="VV_VH_Ratio" class="idx-cb rounded text-purple-500"> VV/VH</label>
+                                <label class="flex gap-1 items-center text-gray-600"><input type="checkbox" value="SDWI" class="idx-cb rounded text-purple-500"> SDWI</label>
+                                <label class="flex gap-1 items-center text-gray-600"><input type="checkbox" value="NRPB" class="idx-cb rounded text-purple-500"> NRPB</label>
+                            </div>
+                            <button type="button" onclick="idxCalc.openForTimeSeries()" class="btn-secondary w-full text-xs flex items-center justify-center gap-2 border-purple-200 text-purple-600 hover:bg-purple-50 py-1.5">
+                                <i class="fa-solid fa-calculator"></i> 打开指数计算器
+                            </button>
+                        </div>
+                    </div>
+
+                    <!-- 选项行（独立小卡片，避免紧贴指数选择） -->
+                    <div id="ts-extra-options" class="mt-5 mb-4 space-y-2 bg-sky1-50/50 border border-sky1-100 rounded-xl p-3">
+                        <label id="extra-option-rgb" class="flex items-center gap-2 text-xs text-gray-600 cursor-pointer">
+                            <input type="checkbox" id="load_rgb" class="rounded text-sky1-400" checked> 加载真彩色
+                        </label>
+                        <!-- Sentinel-1 (SAR)：无真彩色，改为加载 VV/VH 极化（JS 切换显隐） -->
+                        <div id="extra-option-sar" class="hidden space-y-2">
+                            <label class="flex items-center gap-2 text-xs text-gray-600 cursor-pointer">
+                                <input type="checkbox" id="load_vv" class="rounded text-sky1-400" checked> 加载 VV
+                            </label>
+                            <label class="flex items-center gap-2 text-xs text-gray-600 cursor-pointer">
+                                <input type="checkbox" id="load_vh" class="rounded text-sky1-400"> 加载 VH
+                            </label>
+                        </div>
+                        <!-- MODIS：反射率产品显示「加载真彩色」，其余产品显示按波段生成提示 -->
+                        <div id="extra-option-modis" class="hidden space-y-2">
+                            <label class="flex items-center gap-2 text-xs text-gray-600 cursor-pointer">
+                                <input type="checkbox" id="load_modis_truecolor" class="rounded text-sky1-400" checked> 加载真彩色
+                            </label>
+                            <p id="extra-option-modis-hint" class="text-[11px] text-slate-600"></p>
+                        </div>
+                        <label id="extra-option-list" class="flex items-center gap-2 text-xs text-gray-600 cursor-pointer">
+                            <input type="checkbox" id="list_source_images" class="rounded text-sky1-400"> 加载源影像列表
+                        </label>
+                    </div>
+
+
+
+                    <!-- 影像列表（可折叠） -->
+                    <div id="ts-image-list-section" class="hidden bg-white rounded-xl border border-gray-100 shadow-sm mt-3">
+                        <button onclick="uiController.toggleImageList()" class="w-full p-3 flex justify-between items-center text-xs font-medium text-gray-600 hover:bg-gray-50 transition-colors">
+                            <span><i class="fa-solid fa-images mr-1.5 text-sky1-400"></i>合成影像 (<span id="ts-image-count">0</span>)</span>
+                            <i class="fa-solid fa-chevron-down transition-transform" id="ts-list-toggle-icon"></i>
+                        </button>
+                        <div id="ts-image-list" class="hidden border-t border-gray-100 max-h-64 overflow-y-auto text-[11px]"></div>
+                        <div class="p-2 border-t border-gray-100">
+                            <button onclick="uiController.goToSingleDownload()" class="btn-secondary w-full text-[11px] py-1.5 text-sky1-600 border-sky1-200 hover:bg-sky1-50">
+                                <i class="fa-solid fa-arrow-right"></i> 在单景下载中查看
+                            </button>
+                        </div>
+                    </div>
+
+                    <!-- MODIS 合成影像列表（可折叠） -->
+                    <div id="modis-image-list-section" class="hidden bg-white rounded-xl border border-gray-100 shadow-sm mt-3">
+                        <button onclick="uiController.toggleModisImageList()" class="w-full p-3 flex justify-between items-center text-xs font-medium text-gray-600 hover:bg-gray-50 transition-colors">
+                            <span><i class="fa-solid fa-images mr-1.5 text-sky1-400"></i>合成影像 (<span id="modis-image-count">0</span>)</span>
+                            <i class="fa-solid fa-chevron-down transition-transform" id="modis-list-toggle-icon"></i>
+                        </button>
+                        <div id="modis-image-list" class="hidden border-t border-gray-100 max-h-64 overflow-y-auto text-[11px]"></div>
+                    </div>
+
+                    <!-- 区域统计（分析完成后可用） -->
+                    <div id="ts-zonal-panel" class="hidden bg-white rounded-xl border border-gray-100 shadow-sm mt-3 p-3 space-y-2">
+                        <div class="flex items-center justify-between">
+                            <span class="text-xs font-semibold text-gray-700"><i class="fa-solid fa-chart-area mr-1.5 text-sky1-400"></i>区域统计</span>
+                            <button type="button" onclick="uiController.runZonalStats()" class="btn-secondary text-[11px] py-1 px-2">计算均值/标准差</button>
+                        </div>
+                        <p id="ts-zonal-status" class="text-[11px] text-slate-600">运行分析后，对当前 ROI 计算各时相均值与标准差。</p>
+                        <div id="ts-zonal-bands" class="hidden flex flex-wrap gap-2 text-[11px] text-gray-600"></div>
+                        <div class="hidden" id="ts-zonal-chart-wrap"><canvas id="ts-zonal-chart" height="160"></canvas></div>
+                        <button type="button" id="ts-zonal-csv-btn" onclick="uiController.exportZonalCsv()" class="hidden btn-secondary w-full text-[11px] py-1.5"><i class="fa-solid fa-file-csv mr-1"></i> 导出 CSV</button>
+                    </div>
+                </div>
+
+                <!-- 底部固定操作栏 — Tab 1（统一：按当前产品族分发行为） -->
+                <div id="ts-action-bar" class="action-bar">
+                    <button onclick="uiController.runPrimaryAction()" class="btn-primary flex-1 flex justify-center items-center gap-1.5 text-xs py-2">
+                        <i class="fa-solid fa-play"></i> 开始分析
+                    </button>
+                    <button id="ts-download-btn" onclick="uiController.runSecondaryAction()" class="btn-secondary flex-1 flex justify-center items-center gap-1 text-xs py-2">
+                        <i class="fa-solid fa-download"></i> 影像
+                    </button>
+                    <button id="ts-download-index-btn" onclick="uiController.downloadData('indices')" class="btn-secondary flex-1 flex justify-center items-center gap-1 text-xs py-2">
+                        <i class="fa-solid fa-file-csv"></i> 指数
+                    </button>
+                </div>
+            </div><!-- /tab-content-1 -->
+
+            <!-- ==================== TAB 2: 单景检索 ==================== -->
+            <div id="tab-content-2" class="tab-content hidden">
+                <div class="tab-scroll p-4">
+                    <!-- ① 检索条件 -->
+                    <div class="step-card current" data-step="search">
+                        <div class="flex items-center justify-between px-4 py-3 cursor-pointer hover:bg-sky1-50/50 transition-colors" onclick="toggleStep(this)">
+                            <div class="flex items-center gap-2.5">
+                                <span class="step-num">1</span>
+                                <span class="text-sm font-semibold text-gray-700"><i class="fa-solid fa-filter text-sky1-400 mr-1.5"></i>检索条件</span>
+                            </div>
+                            <i class="fa-solid fa-chevron-down text-gray-300 text-xs transition-transform duration-200 step-chevron"></i>
+                        </div>
+                        <div class="step-body">
+                            <div class="flex items-center gap-2 mb-2">
+                                <input type="date" id="single_start_date" value="2025-08-01" class="form-input text-[11px] !w-36 py-1.5">
+                                <span class="text-gray-300">→</span>
+                                <input type="date" id="single_end_date" value="2025-08-31" class="form-input text-[11px] !w-36 py-1.5">
+                            </div>
+                            <div id="single-satellite-container" class="p-2 bg-sky1-50 rounded-lg border border-sky1-100 mb-2">
+                                <label class="block text-[11px] font-semibold text-sky1-700 mb-1"><i class="fa-solid fa-satellite"></i> 卫星选择</label>
+                                <div class="grid grid-cols-4 gap-1 text-[11px]">
+                                    <label class="flex gap-1 items-center"><input type="checkbox" value="Sentinel-2A" class="single-sat-cb rounded text-sky1-500" checked> S2A</label>
+                                    <label class="flex gap-1 items-center"><input type="checkbox" value="Sentinel-2B" class="single-sat-cb rounded text-sky1-500" checked> S2B</label>
+                                    <label class="flex gap-1 items-center"><input type="checkbox" value="Sentinel-2C" class="single-sat-cb rounded text-sky1-500"> S2C</label>
+                                    <label class="flex gap-1 items-center"><input type="checkbox" value="Landsat 9" class="single-sat-cb rounded text-sky1-500"> L9</label>
+                                    <label class="flex gap-1 items-center"><input type="checkbox" value="Landsat 8" class="single-sat-cb rounded text-sky1-500"> L8</label>
+                                    <label class="flex gap-1 items-center"><input type="checkbox" value="Landsat 7" class="single-sat-cb rounded text-sky1-500"> L7</label>
+                                    <label class="flex gap-1 items-center"><input type="checkbox" value="Landsat 5" class="single-sat-cb rounded text-sky1-500"> L5</label>
+                                    <label class="flex gap-1 items-center"><input type="checkbox" value="Sentinel-1" class="single-sat-cb rounded text-sky1-500"> S1</label>
+                                    <label class="flex gap-1 items-center"><input type="checkbox" value="HLSL30" class="single-sat-cb rounded text-sky1-500"> HLSL30</label>
+                                    <label class="flex gap-1 items-center"><input type="checkbox" value="HLSS30" class="single-sat-cb rounded text-sky1-500"> HLSS30</label>
+                                </div>
+                            </div>
+                            <div class="mb-2">
+                                <div class="flex justify-between text-[11px] text-gray-500 mb-0.5"><span>最大云量</span><span id="cloud_label">20%</span></div>
+                                <input type="range" id="single_cloud" min="0" max="100" value="20" class="w-full h-5 bg-gray-200 rounded-lg appearance-none cursor-pointer" oninput="document.getElementById('cloud_label').innerText = this.value + '%'">
+                            </div>
+                            <label class="flex items-center gap-1.5 text-xs text-gray-500 cursor-pointer mb-2"><input type="checkbox" id="single_roi_cloud_free" class="rounded text-sky1-500"> 仅保留 ROI 无云</label>
+                            <button onclick="uiController.searchSingleImages()" class="btn-primary w-full py-2 text-xs">
+                                <i class="fa-solid fa-search"></i> 搜索影像
+                            </button>
+                        </div>
+                    </div>
+
+                    <!-- ② 搜索结果 -->
+                    <div class="step-card" data-step="results">
+                        <div class="flex items-center justify-between px-4 py-3 cursor-pointer hover:bg-gray-50 transition-colors" onclick="toggleStep(this)">
+                            <div class="flex items-center gap-2.5">
+                                <span class="step-num">2</span>
+                                <span class="text-sm font-semibold text-gray-700"><i class="fa-solid fa-list text-gray-400 mr-1.5"></i>搜索结果</span>
+                            </div>
+                            <i class="fa-solid fa-chevron-down text-gray-300 text-xs transition-transform duration-200 step-chevron"></i>
+                        </div>
+                        <div class="step-body">
+                            <div id="result-list" class="h-48 overflow-y-auto text-[11px] space-y-1 pr-1 bg-gray-50 rounded-lg p-2 border border-gray-100">
+                                <div class="text-center text-gray-400 mt-16">暂无搜索结果</div>
+                            </div>
+                            <button onclick="uiController.previewSingleImage()" class="btn-secondary w-full mt-2 text-xs py-1.5 text-sky1-600 border-sky1-200 hover:bg-sky1-50">
+                                <i class="fa-solid fa-eye mr-1"></i> 预览选中影像
+                            </button>
+                        </div>
+                    </div>
+
+                    <!-- ③ 下载设置 -->
+                    <div class="step-card" data-step="dl-config">
+                        <div class="flex items-center justify-between px-4 py-3 cursor-pointer hover:bg-amber-50/50 transition-colors" onclick="toggleStep(this)">
+                            <div class="flex items-center gap-2.5">
+                                <span class="step-num">3</span>
+                                <span class="text-sm font-semibold text-gray-700"><i class="fa-solid fa-cog text-amber-400 mr-1.5"></i>下载设置</span>
+                            </div>
+                            <i class="fa-solid fa-chevron-down text-gray-300 text-xs transition-transform duration-200 step-chevron"></i>
+                        </div>
+                        <div class="step-body">
+                            <div class="grid grid-cols-2 gap-1.5 text-xs mb-2">
+                                <label class="flex gap-1 items-center text-gray-600"><input type="checkbox" id="download_raw" class="rounded text-amber-500"> 原始影像</label>
+                                <label class="flex gap-1 items-center text-gray-600"><input type="checkbox" id="download_masked" class="rounded text-amber-500" checked> 去云影像</label>
+                            </div>
+                            <div class="mb-2">
+                                <label class="block text-[11px] text-gray-500 mb-0.5">波段选择</label>
+                                <div id="single-band-selector" class="grid grid-cols-4 gap-1 text-[11px]">
+                                    <label class="flex gap-0.5 items-center"><input type="checkbox" value="Blue" class="single-band-cb rounded text-amber-500" checked> Blue</label>
+                                    <label class="flex gap-0.5 items-center"><input type="checkbox" value="Green" class="single-band-cb rounded text-amber-500" checked> Green</label>
+                                    <label class="flex gap-0.5 items-center"><input type="checkbox" value="Red" class="single-band-cb rounded text-amber-500" checked> Red</label>
+                                    <label class="flex gap-0.5 items-center"><input type="checkbox" value="NIR" class="single-band-cb rounded text-amber-500" checked> NIR</label>
+                                    <label class="flex gap-0.5 items-center"><input type="checkbox" value="SWIR1" class="single-band-cb rounded text-amber-500"> SWIR1</label>
+                                    <label class="flex gap-0.5 items-center"><input type="checkbox" value="SWIR2" class="single-band-cb rounded text-amber-500"> SWIR2</label>
+                                    <label class="flex gap-0.5 items-center"><input type="checkbox" value="TIR" class="single-band-cb rounded text-amber-500 landsat-only-band"> TIR</label>
+                                </div>
+                                <div id="single-band-help" class="hidden mt-1 p-2 bg-gray-50 border border-gray-100 rounded-lg text-[11px] space-y-0.5"></div>
+                            </div>
+                            <div class="flex justify-between items-center">
+                                <label class="flex items-center gap-1.5 text-xs text-gray-600 cursor-pointer"><input type="checkbox" id="single_split_tiles" title="断点续传 / 大范围稳妥开关，不是加速选项。实测比不勾时慢约 1.7×。" class="rounded text-amber-500" onchange="uiController.toggleSingleTileOptions()"> 分块</label>
+                                <div id="single_tile_options" class="hidden flex items-center gap-1 text-[11px]"><span class="text-gray-400 whitespace-nowrap">Grid</span><input type="number" id="single_tile_rows" value="2" min="1" max="10" class="form-input !w-12 text-center text-[11px] py-0.5 px-0"><span class="text-gray-300">×</span><input type="number" id="single_tile_cols" value="2" min="1" max="10" class="form-input !w-12 text-center text-[11px] py-0.5 px-0"></div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 底部固定操作栏 — Tab 2 -->
+                <div class="action-bar">
+                    <button type="button" onclick="idxCalc.openForSingleScene()" class="btn-secondary flex-1 flex justify-center items-center gap-1.5 text-xs py-2">
+                        <i class="fa-solid fa-calculator"></i> 计算指数
+                    </button>
+                    <button type="button" onclick="uiController.downloadSingleImage(false)" class="btn-secondary flex-1 flex justify-center items-center gap-1.5 text-xs py-2">
+                        <i class="fa-solid fa-download"></i> 整景下载
+                    </button>
+                    <button type="button" onclick="uiController.downloadSingleImage(true)" class="btn-primary flex-1 flex justify-center items-center gap-1.5 text-xs py-2">
+                        <i class="fa-solid fa-crop-simple"></i> 裁剪下载
+                    </button>
+                </div>
+            </div><!-- /tab-content-2 -->
+
+            <!-- ==================== TAB 3: 土地覆盖 ==================== -->
+            <div id="tab-content-3" class="tab-content hidden">
+                <div class="tab-scroll p-4">
+                    <!-- ① 数据集 -->
+                    <div class="step-card current" data-step="lc-source">
+                        <div class="flex items-center justify-between px-4 py-3 cursor-pointer hover:bg-sky1-50/50 transition-colors" onclick="toggleStep(this)">
+                            <div class="flex items-center gap-2.5">
+                                <span class="step-num">1</span>
+                                <span class="text-sm font-semibold text-gray-700"><i class="fa-solid fa-database text-sky1-400 mr-1.5"></i>数据集</span>
+                            </div>
+                            <i class="fa-solid fa-chevron-down text-gray-300 text-xs transition-transform duration-200 step-chevron"></i>
+                        </div>
+                        <div class="step-body">
+                            <select id="lc_dataset" onchange="uiController.onLandcoverDatasetChange()" class="form-input text-xs py-1.5">
+                                <option value="">-- 请选择数据集 --</option>
+                            </select>
+                            <div id="lc_dataset_desc" class="text-[11px] text-gray-500 italic p-2 bg-gray-50 rounded-lg mt-2 hidden"></div>
+                            <div id="lc_coding_panel" class="mt-2 hidden">
+                                <div class="text-[11px] text-gray-500 mb-1">分类编码</div>
+                                <div class="flex gap-4">
+                                    <label class="flex items-center gap-1 text-xs text-gray-700 cursor-pointer">
+                                        <input type="radio" name="lc_coding" value="original" checked class="text-sky1-500">
+                                        原始分类
+                                    </label>
+                                    <label class="flex items-center gap-1 text-xs text-gray-700 cursor-pointer">
+                                        <input type="radio" name="lc_coding" value="remapped" class="text-sky1-500">
+                                        重分类 (1…N)
+                                    </label>
+                                </div>
+                                <div id="lc_coding_hint" class="text-[11px] text-slate-600 mt-1 leading-snug">原始分类保留产品原始类别值；重分类将稀疏编码连续映射为 1…N。ALCC 默认下载保留 10/20/…/100，原始分类预览的色带映射仅用于显示。</div>
+                            </div>
+                            <div id="lc_terrain_panel" class="mt-2 hidden">
+                                <div class="text-[11px] text-gray-500 mb-1">地形波段</div>
+                                <div id="lc_terrain_bands" class="flex flex-wrap gap-3 text-xs text-gray-700"></div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- ② 时间 -->
+                    <div class="step-card" data-step="lc-time" id="lc-time-step">
+                        <div class="flex items-center justify-between px-4 py-3 cursor-pointer hover:bg-indigo-50/50 transition-colors" onclick="toggleStep(this)">
+                            <div class="flex items-center gap-2.5">
+                                <span class="step-num">2</span>
+                                <span class="text-sm font-semibold text-gray-700"><i class="fa-solid fa-calendar text-indigo-400 mr-1.5"></i>时间选择</span>
+                            </div>
+                            <i class="fa-solid fa-chevron-down text-gray-300 text-xs transition-transform duration-200 step-chevron"></i>
+                        </div>
+                        <div class="step-body" id="lc_time_panel">
+                            <div id="lc_time_single" class="hidden"><p id="lc_time_single_hint" class="text-[11px] text-gray-500 italic">该数据集为固定年份</p></div>
+                            <div id="lc_time_annual" class="hidden">
+                                <div class="flex justify-between text-[11px] text-gray-500 mb-0.5"><span>年份</span><span id="lc_year_label">2020</span></div>
+                                <input type="range" id="lc_year" min="1985" max="2024" value="2020" class="w-full h-5 bg-gray-200 rounded-lg appearance-none cursor-pointer" oninput="document.getElementById('lc_year_label').innerText = this.value">
+                                <select id="lc_available_years" class="form-input text-xs py-1.5 hidden" onchange="uiController.onLandcoverYearSelect()"></select>
+                            </div>
+                            <div id="lc_time_range" class="hidden">
+                                <div class="flex items-center gap-2"><input type="date" id="lc_start_date" value="2023-01-01" class="form-input text-[11px] !w-32 py-1.5"><span class="text-gray-300">→</span><input type="date" id="lc_end_date" value="2023-12-31" class="form-input text-[11px] !w-32 py-1.5"></div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- ③ 下载选项 -->
+                    <div class="step-card" data-step="lc-export">
+                        <div class="flex items-center justify-between px-4 py-3 cursor-pointer hover:bg-amber-50/50 transition-colors" onclick="toggleStep(this)">
+                            <div class="flex items-center gap-2.5">
+                                <span class="step-num">3</span>
+                                <span class="text-sm font-semibold text-gray-700"><i class="fa-solid fa-file-export text-amber-400 mr-1.5"></i>下载选项</span>
+                            </div>
+                            <i class="fa-solid fa-chevron-down text-gray-300 text-xs transition-transform duration-200 step-chevron"></i>
+                        </div>
+                        <div class="step-body">
+                            <label class="flex items-center gap-1.5 text-xs text-gray-600 cursor-pointer mb-2"><input type="checkbox" id="lc_split_tiles" title="断点续传 / 大范围稳妥开关，不是加速选项。实测比不勾时慢约 1.7×。" checked class="rounded text-amber-500" onchange="uiController.toggleLcTileOptions()"> 分块下载</label>
+                            <div id="lc_tile_options" class="grid grid-cols-2 gap-2 mb-2">
+                                <div><label class="block text-[11px] text-gray-500 mb-0.5">行数</label><input type="number" id="lc_tile_rows" value="2" min="1" max="10" class="form-input !w-12 text-xs py-1"></div>
+                                <div><label class="block text-[11px] text-gray-500 mb-0.5">列数</label><input type="number" id="lc_tile_cols" value="2" min="1" max="10" class="form-input !w-12 text-xs py-1"></div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- 已加载图层（map-manager.js 渲染 .lc-layer-checkbox 列表） -->
+                    <div id="lc_loaded_layers" class="bg-white rounded-xl border border-gray-100 shadow-sm p-3 hidden">
+                        <div class="text-xs font-semibold text-gray-600 mb-2"><i class="fa-solid fa-layer-group text-sky1-400 mr-1.5"></i>已加载图层</div>
+                        <div id="lc_layer_list" class="space-y-1 max-h-48 overflow-y-auto"></div>
+                    </div>
+                </div>
+
+                <!-- 底部固定操作栏 — Tab 3 -->
+                <div class="action-bar">
+                    <button onclick="uiController.previewLandcover()" class="btn-primary flex-1 flex justify-center items-center gap-1 text-xs py-2">
+                        <i class="fa-solid fa-eye"></i> 预览数据
+                    </button>
+                    <button onclick="uiController.downloadSelectedLandcover()" class="btn-secondary flex-1 flex justify-center items-center gap-1 text-xs py-2">
+                        <i class="fa-solid fa-download"></i> 下载图层
+                    </button>
+                </div>
+            </div><!-- /tab-content-3 -->
+
+            <!-- ==================== TAB 4: 在线影像 ==================== -->
+            <div id="tab-content-4" class="tab-content hidden">
+                <div class="tab-scroll p-4">
+                    <div class="step-card current" data-step="tile-source">
+                        <div class="flex items-center justify-between px-4 py-3 cursor-pointer hover:bg-sky1-50/50 transition-colors" onclick="toggleStep(this)">
+                            <div class="flex items-center gap-2.5">
+                                <span class="step-num">1</span>
+                                <span class="text-sm font-semibold text-gray-700"><i class="fa-solid fa-satellite text-sky1-400 mr-1.5"></i>数据源与模式</span>
+                            </div>
+                            <i class="fa-solid fa-chevron-down text-gray-300 text-xs transition-transform duration-200 step-chevron"></i>
+                        </div>
+                        <div class="step-body">
+                            <label class="block text-[11px] text-gray-500 mb-0.5">数据源</label>
+                            <select id="tile_source" class="form-input text-xs py-1.5" onchange="uiController.onTileSourceChange()">
+                                <option value="google_satellite">谷歌卫星影像</option>
+                                <option value="esri_wayback">Esri Wayback 历史影像</option>
+                            </select>
+                            <div id="tile_mode" class="flex gap-4 mt-2">
+                                <label class="flex items-center gap-1 text-xs text-gray-700 cursor-pointer">
+                                    <input type="radio" name="tile_mode" id="tile_mode_roi" value="roi" checked class="text-sky1-500" onchange="uiController.onTileModeChange()">
+                                    ROI 范围
+                                </label>
+                                <label class="flex items-center gap-1 text-xs text-gray-700 cursor-pointer">
+                                    <input type="radio" name="tile_mode" id="tile_mode_points" value="points" class="text-sky1-500" onchange="uiController.onTileModeChange()">
+                                    CSV 点位
+                                </label>
+                            </div>
+                            <p id="tile_gee_hint" class="text-[11px] text-amber-700 bg-amber-50 border border-amber-100 rounded-lg px-2 py-1 mt-2 leading-snug">省/市/县与 GEE 资产需要先完成 Earth Engine 登录。未登录请用上方本地 SHP、下方四至，或点位 CSV。</p>
+                        </div>
+                    </div>
+
+                    <div id="tile_roi_panel" class="step-card" data-step="tile-roi">
+                        <div class="flex items-center justify-between px-4 py-3 cursor-pointer hover:bg-indigo-50/50 transition-colors" onclick="toggleStep(this)">
+                            <div class="flex items-center gap-2.5">
+                                <span class="step-num">2</span>
+                                <span class="text-sm font-semibold text-gray-700"><i class="fa-solid fa-vector-square text-indigo-400 mr-1.5"></i>下载范围</span>
+                            </div>
+                            <i class="fa-solid fa-chevron-down text-gray-300 text-xs transition-transform duration-200 step-chevron"></i>
+                        </div>
+                        <div class="step-body">
+                            <p class="text-[11px] text-gray-500 mb-1">优先使用本框四至；留空则用已加载的地图 ROI / 本地 SHP / 省市县。</p>
+                            <input type="text" id="tile_bbox_input" class="form-input text-[11px] py-1.5" placeholder="西,南,东,北  例 103.60,31.50,103.61,31.51">
+                        </div>
+                    </div>
+
+                    <div id="tile_points_panel" class="step-card hidden" data-step="tile-points">
+                        <div class="flex items-center justify-between px-4 py-3 cursor-pointer hover:bg-indigo-50/50 transition-colors" onclick="toggleStep(this)">
+                            <div class="flex items-center gap-2.5">
+                                <span class="step-num">2</span>
+                                <span class="text-sm font-semibold text-gray-700"><i class="fa-solid fa-location-dot text-indigo-400 mr-1.5"></i>点位文件</span>
+                            </div>
+                            <i class="fa-solid fa-chevron-down text-gray-300 text-xs transition-transform duration-200 step-chevron"></i>
+                        </div>
+                        <div class="step-body">
+                            <label class="block text-[11px] text-gray-500 mb-0.5">CSV / Excel 路径</label>
+                            <div class="flex gap-1.5">
+                                <input type="text" id="tile_points_file" oninput="uiController.invalidateTilePoints()" class="form-input text-[11px] py-1.5 flex-1" placeholder="含 lon/lat 或 经度/纬度 列">
+                                <button type="button" onclick="uiController.selectTilePointsFile()" class="btn-secondary text-[11px] py-1.5 px-2 whitespace-nowrap">浏览</button>
+                            </div>
+                            <div class="flex items-center gap-2 mt-2">
+                                <label class="text-[11px] text-gray-500 whitespace-nowrap">窗口边长 (m)</label>
+                                <input type="number" id="tile_window_size" oninput="uiController.invalidateTilePoints()" value="600" min="50" max="50000" step="50" class="form-input text-xs py-1 !w-24">
+                                <button type="button" onclick="uiController.parseTilePoints()" class="btn-secondary text-[11px] py-1 px-2">解析预览</button>
+                            </div>
+                            <div id="tile_points_summary" class="mt-2 text-[11px] text-gray-500 bg-gray-50 border border-gray-100 rounded-lg p-2 max-h-36 overflow-y-auto">尚未解析点位。</div>
+                        </div>
+                    </div>
+
+                    <div class="step-card" data-step="tile-zoom">
+                        <div class="flex items-center justify-between px-4 py-3 cursor-pointer hover:bg-cyan-50/50 transition-colors" onclick="toggleStep(this)">
+                            <div class="flex items-center gap-2.5">
+                                <span class="step-num">3</span>
+                                <span class="text-sm font-semibold text-gray-700"><i class="fa-solid fa-layer-group text-cyan-400 mr-1.5"></i>层级与档期</span>
+                            </div>
+                            <i class="fa-solid fa-chevron-down text-gray-300 text-xs transition-transform duration-200 step-chevron"></i>
+                        </div>
+                        <div class="step-body">
+                            <div class="flex justify-between text-[11px] text-gray-500 mb-0.5">
+                                <span>层级</span>
+                                <span id="tile_zoom_hint">18 · 约 0.5 m/像素</span>
+                            </div>
+                            <input type="range" id="tile_zoom" min="3" max="21" value="18" class="w-full h-5 bg-gray-200 rounded-lg appearance-none cursor-pointer" oninput="uiController.onTileZoomInput()">
+                            <div id="wayback_version_panel" class="mt-2 hidden">
+                                <div class="flex items-center justify-between mb-1">
+                                    <span class="text-[11px] text-gray-500">Wayback 本地更新档期</span>
+                                    <button type="button" id="tile_detect_btn" onclick="uiController.detectWaybackVersions()" class="btn-secondary text-[11px] py-1 px-2">探测档期</button>
+                                </div>
+                                <div id="wayback_version_list" class="max-h-40 overflow-y-auto text-[11px] border border-gray-100 rounded-lg p-2 bg-gray-50 text-gray-400">点击「探测档期」按当前范围中心列出成像日期。</div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="step-card" data-step="tile-advanced">
+                        <div class="flex items-center justify-between px-4 py-3 cursor-pointer hover:bg-amber-50/50 transition-colors" onclick="toggleStep(this)">
+                            <div class="flex items-center gap-2.5">
+                                <span class="step-num">4</span>
+                                <span class="text-sm font-semibold text-gray-700"><i class="fa-solid fa-sliders text-amber-400 mr-1.5"></i>高级与预估</span>
+                            </div>
+                            <i class="fa-solid fa-chevron-down text-gray-300 text-xs transition-transform duration-200 step-chevron"></i>
+                        </div>
+                        <div class="step-body">
+                            <div class="grid grid-cols-2 gap-2">
+                                <div>
+                                    <label class="block text-[11px] text-gray-500 mb-0.5" for="tile_output_crs">输出 CRS</label>
+                                    <select id="tile_output_crs" class="form-input text-[11px] py-1">
+                                        <option value="4326" selected>EPSG:4326</option>
+                                    </select>
+                                </div>
+                                <div>
+                                    <label class="block text-[11px] text-gray-500 mb-0.5" for="tile_resampling">重采样</label>
+                                    <select id="tile_resampling" class="form-input text-[11px] py-1">
+                                        <option value="bilinear" selected>双线性</option>
+                                        <option value="nearest">最近邻</option>
+                                    </select>
+                                </div>
+                                <div>
+                                    <label class="block text-[11px] text-gray-500 mb-0.5" for="tile_workers">并发</label>
+                                    <input type="number" id="tile_workers" value="8" min="1" max="16" class="form-input text-xs py-1">
+                                </div>
+                                <div class="flex flex-col justify-end gap-1">
+                                    <label class="flex items-center gap-1 text-[11px] text-gray-600 cursor-pointer">
+                                        <input type="checkbox" id="tile_keep_native" class="rounded text-amber-500"> 保留原始网格
+                                    </label>
+                                    <label class="flex items-center gap-1 text-[11px] text-gray-600 cursor-pointer">
+                                        <input type="checkbox" id="tile_allow_missing" class="rounded text-amber-500"> 允许缺图
+                                    </label>
+                                </div>
+                            </div>
+                            <div id="tile_estimate_card" class="mt-2 text-[11px] text-gray-600 bg-sky1-50/80 border border-sky1-100 rounded-lg p-2">尚未预估。谷歌与右上角「Google 卫星」底图同源，点「定位范围」即可；Wayback 用「地图预览」叠加历史时相。</div>
+                            <div id="tile_preview_box" class="mt-2 hidden">
+                                <img id="tile_preview_img" alt="瓦片预览" class="w-full rounded-lg border border-gray-100">
+                            </div>
+                            <p id="tile_license_note" class="mt-2 text-[11px] text-gray-500 leading-snug bg-gray-50 border border-gray-100 rounded-lg px-2 py-1.5"></p>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="action-bar">
+                    <button type="button" onclick="uiController.estimateTileDownload()" class="btn-secondary flex-1 flex justify-center items-center gap-1 text-xs py-2">
+                        <i class="fa-solid fa-calculator"></i> 预估范围
+                    </button>
+                    <button type="button" id="tile_preview_btn" onclick="uiController.previewTile()" class="btn-secondary flex-1 flex justify-center items-center gap-1 text-xs py-2" title="谷歌源切卫星底图并框范围；Wayback 按勾选档期叠历史影像">
+                        <i class="fa-solid fa-map-location-dot"></i> 定位范围
+                    </button>
+                    <button type="button" id="tile_download_btn" onclick="uiController.downloadTiles()" class="btn-primary flex-1 flex justify-center items-center gap-1 text-xs py-2">
+                        <i class="fa-solid fa-download"></i> 开始下载
+                    </button>
+                </div>
+            </div><!-- /tab-content-4 -->
+
+        </div><!-- /功能面板 -->
+    </div><!-- /左侧面板 -->
+
+    <!-- ==================== 右侧地图区域 ==================== -->
+    <div class="flex-1 relative min-w-0 min-h-0">
+        <div id="map" class="absolute inset-0 z-0"></div>
+
+        <!-- 地图工具栏 -->
+        <div class="absolute bottom-20 left-3 z-[1000] flex flex-col gap-1">
+            <button onclick="uiController.toggleInspectorMode()" id="inspector-btn"
+                    class="w-10 h-10 bg-white rounded-lg shadow-md border border-gray-200 flex items-center justify-center text-gray-500 hover:text-sky1-600 hover:border-sky1-300 transition-colors"
+                    title="点击取值工具">
+                <i class="fa-solid fa-crosshairs text-lg"></i>
+            </button>
+        </div>
+
+        <!-- 点击取值信息面板 -->
+        <div id="inspector-panel" class="hidden absolute bottom-8 left-16 z-[1000] bg-white rounded-xl shadow-xl border border-gray-100 w-[420px] max-h-[70vh] overflow-hidden">
+            <div class="bg-gradient-to-r from-sky1-500 to-sky1-600 text-white px-4 py-2.5 flex items-center justify-between">
+                <div class="flex items-center gap-2">
+                    <i class="fa-solid fa-crosshairs text-sm"></i>
+                    <span class="font-bold text-sm">像素信息查询</span>
+                    <span id="inspector-mode-badge" class="text-[11px] bg-white/20 px-2 py-0.5 rounded-full">时序分析</span>
+                </div>
+                <button onclick="uiController.closeInspectorPanel()" class="hover:bg-white/20 p-1 rounded transition-colors"><i class="fa-solid fa-xmark"></i></button>
+            </div>
+            <div class="p-3 space-y-3 overflow-y-auto max-h-[55vh]">
+                <div class="flex items-center gap-3">
+                    <div class="text-[11px] flex-shrink-0"><span class="font-bold text-gray-500">坐标:</span><span id="inspector-coords" class="text-gray-700 ml-1">点击地图获取</span></div>
+                    <div class="flex-1"><select id="inspector-data-type" class="form-input text-[11px] py-1" onchange="uiController.onInspectorDataTypeChange()"><option value="optical">光学波段</option><option value="index">指数值</option><option value="timeseries">时间序列</option><option value="landcover">土地覆盖</option></select></div>
+                </div>
+                <div id="inspector-ts-options" class="hidden">
+                    <div class="flex items-center gap-2">
+                        <label class="text-[11px] font-bold text-gray-500 flex-shrink-0">波段:</label>
+                        <select id="inspector-ts-band" class="form-input text-[11px] py-1 flex-1">
+                            <option value="NDVI">NDVI</option><option value="NDWI">NDWI</option><option value="MNDWI">MNDWI</option><option value="NDBI">NDBI</option><option value="NDBSI">NDBSI</option><option value="WET">WET</option><option value="LST">LST</option><option value="LST_RTE">LST_RTE</option><option value="Red">Red</option><option value="Green">Green</option><option value="Blue">Blue</option><option value="NIR">NIR</option><option value="SWIR1">SWIR1</option><option value="SWIR2">SWIR2</option>
+                        </select>
+                        <button id="inspector-extract-btn" onclick="uiController.extractPointValues()" class="px-3 py-1 text-[11px] font-medium bg-sky1-500 hover:bg-sky1-600 text-white rounded-lg transition-colors disabled:bg-gray-300" disabled><i class="fa-solid fa-chart-line mr-0.5"></i> 提取</button>
+                    </div>
+                </div>
+                <!-- 单景：波段选择（按卫星动态填充） -->
+                <div id="inspector-single-band-options" class="hidden">
+                    <div class="text-[11px] font-bold text-gray-500 mb-1">波段</div>
+                    <div id="inspector-single-bands" class="grid grid-cols-3 gap-1 text-xs max-h-24 overflow-y-auto rounded-lg border border-gray-100 bg-gray-50 p-1.5"></div>
+                    <p id="inspector-single-band-hint" class="text-[11px] text-slate-600 mt-1 hidden"></p>
+                </div>
+                <!-- 单景：指数选择（仅 LST / LST_RTE） -->
+                <div id="inspector-single-index-options" class="hidden">
+                    <div class="text-[11px] font-bold text-gray-500 mb-1">指数（温度）</div>
+                    <div class="flex flex-wrap gap-2 text-xs">
+                        <label class="flex gap-1 items-center text-gray-600 cursor-pointer"><input type="checkbox" value="LST" class="insp-single-idx-cb rounded text-sky1-500"> LST 地表温度（亮温）</label>
+                        <label class="flex gap-1 items-center text-gray-600 cursor-pointer"><input type="checkbox" value="LST_RTE" class="insp-single-idx-cb rounded text-sky1-500"> LST_RTE 地表温度（RTE反演）</label>
+                    </div>
+                    <p id="inspector-single-index-hint" class="text-[11px] text-slate-600 mt-1 hidden"></p>
+                </div>
+                <div id="inspector-simple-extract" class="flex justify-end">
+                    <button id="inspector-extract-btn-simple" onclick="uiController.extractPointValues()" class="px-4 py-1.5 text-[11px] font-medium bg-sky1-500 hover:bg-sky1-600 text-white rounded-lg transition-colors disabled:bg-gray-300" disabled><i class="fa-solid fa-chart-line mr-0.5"></i> 提取数据</button>
+                </div>
+                <div id="inspector-chart-container" class="hidden"><canvas id="inspector-chart" height="180"></canvas></div>
+                <div id="inspector-values" class="hidden"><div class="text-[11px] font-bold text-gray-500 mb-1">数值结果</div><div id="inspector-values-list" class="space-y-1 text-[11px] max-h-32 overflow-y-auto"></div></div>
+                <div id="inspector-export-btns" class="hidden flex gap-2 pt-2 border-t border-gray-100">
+                    <button onclick="uiController.exportInspectorChart('png')" class="flex-1 py-1.5 text-[11px] bg-gray-50 hover:bg-gray-100 text-gray-600 rounded-lg transition-colors"><i class="fa-solid fa-image mr-1"></i> PNG</button>
+                    <button onclick="uiController.exportInspectorChart('csv')" class="flex-1 py-1.5 text-[11px] bg-gray-50 hover:bg-gray-100 text-gray-600 rounded-lg transition-colors"><i class="fa-solid fa-file-csv mr-1"></i> CSV</button>
+                </div>
+            </div>
+        </div>
+
+        <!-- 任务中心抽屉（z-index 比指数计算器高一档，两者同时打开时任务中心在上，避免互相遮挡） -->
+        <aside id="task-center-drawer" class="hidden absolute inset-y-0 right-0 z-[1210] w-full max-w-[420px] bg-slate-50 border-l border-slate-200 shadow-2xl flex flex-col">
+            <div class="bg-white px-4 py-3 border-b border-slate-200 flex items-center justify-between">
+                <div class="flex items-center gap-2 text-slate-700"><i class="fa-solid fa-list-check text-sky1-500"></i><span class="font-semibold text-sm">任务中心</span></div>
+                <button type="button" onclick="uiController.hideTaskCenter()" class="w-8 h-8 text-slate-400 hover:bg-slate-100 rounded-lg flex items-center justify-center" title="关闭"><i class="fa-solid fa-xmark"></i></button>
+            </div>
+            <div class="px-4 py-2.5 bg-sky1-50 border-b border-sky1-100 flex items-center gap-2">
+                <select id="task-center-filter" onchange="uiController.refreshTaskCenter()" class="form-input text-xs py-1.5 flex-1">
+                    <option value="">全部状态</option>
+                    <option value="queued">排队中</option>
+                    <option value="running">执行中</option>
+                    <option value="completed">已完成</option>
+                    <option value="failed">失败</option>
+                    <option value="cancelled">已取消</option>
+                </select>
+                <button type="button" onclick="uiController.refreshTaskCenter()" class="btn-secondary text-[11px] py-1.5 px-2" title="刷新"><i class="fa-solid fa-rotate"></i></button>
+            </div>
+            <div id="task-center-list" class="flex-1 overflow-y-auto p-3 space-y-2"></div>
+            <button type="button" id="task-center-more" onclick="uiController.loadMoreTaskCenter()" class="hidden btn-secondary text-xs mx-3 mb-3 py-1.5">加载更多</button>
+            <div id="task-center-empty" class="hidden flex-1 flex items-center justify-center text-xs text-gray-400 p-6">暂无下载任务</div>
+        </aside>
+
+        <div id="task-runlog-modal" class="hidden fixed inset-0 z-[1600] bg-black/40 flex items-center justify-center p-4">
+            <div class="bg-white rounded-xl shadow-2xl w-full max-w-xl max-h-[80vh] flex flex-col">
+                <div class="px-4 py-3 border-b border-gray-100 flex items-center justify-between">
+                    <span id="task-runlog-title" class="text-sm font-semibold text-gray-700">运行日志</span>
+                    <button type="button" onclick="uiController.closeTaskRunlog()" class="w-8 h-8 text-gray-400 hover:bg-gray-100 rounded-lg"><i class="fa-solid fa-xmark"></i></button>
+                </div>
+                <pre id="task-runlog-body" class="flex-1 overflow-auto p-4 text-[11px] text-gray-600 whitespace-pre-wrap font-mono"></pre>
+            </div>
+        </div>
+
+        <!-- 指数计算器抽屉 -->
+        <aside id="index-calc-drawer" class="hidden absolute inset-y-0 right-0 z-[1200] w-full max-w-[420px] bg-slate-50 border-l border-slate-200 shadow-2xl flex flex-col">
+            <div class="bg-white px-4 py-3 border-b border-slate-200 flex items-center justify-between">
+                <div class="flex items-center gap-2 text-slate-700"><i class="fa-solid fa-calculator text-purple-500"></i><span class="font-semibold text-sm">指数计算器</span></div>
+                <button type="button" onclick="idxCalc.close()" class="w-8 h-8 text-slate-400 hover:bg-slate-100 rounded-lg flex items-center justify-center" title="关闭"><i class="fa-solid fa-xmark"></i></button>
+            </div>
+            <div class="px-4 py-2.5 bg-purple-50 border-b border-purple-100">
+                <div class="flex items-center justify-between gap-3">
+                    <div class="min-w-0"><div class="text-[11px] font-medium text-purple-600 mb-0.5">当前计算数据</div><div id="idx-calc-context" class="text-[11px] text-slate-600 leading-snug"></div></div>
+                    <button type="button" onclick="idxCalc.syncTimeSeriesContext()" class="shrink-0 w-8 h-8 text-purple-600 border border-purple-200 hover:bg-purple-100 rounded-lg flex items-center justify-center" title="同步"><i class="fa-solid fa-rotate"></i></button>
+                </div>
+            </div>
+            <div class="flex-1 overflow-y-auto p-4 space-y-4">
+                <div class="bg-white p-4 rounded-xl border border-gray-100 shadow-sm">
+                    <div class="section-header text-purple-500"><i class="fa-solid fa-calculator"></i> 指数计算器</div>
+                    <div class="mb-3"><label class="block text-[11px] font-medium text-gray-600 mb-0.5">预定义指数</label><select id="idx_calc_preset" onchange="idxCalc.onPresetChange()" class="form-input text-xs py-1.5"><option value="">-- 自定义公式 --</option><option value="NDVI">NDVI - 归一化植被指数</option><option value="NDWI">NDWI - 归一化水体指数</option><option value="MNDWI">MNDWI - 改进水体指数</option><option value="NDBI">NDBI - 归一化建筑指数</option><option value="EVI">EVI - 增强植被指数</option><option value="SAVI">SAVI - 土壤调节植被指数</option><option value="BSI">BSI - 裸土指数</option><option value="NDBSI">NDBSI - 建筑与裸土指数</option><option value="NDSLI">NDSLI - 雪冰指数</option><option value="RVI">RVI - 比值植被指数</option><option value="DVI">DVI - 差值植被指数</option></select></div>
+                    <div class="mb-3"><label class="block text-[11px] font-medium text-gray-600 mb-0.5">公式表达式</label><textarea id="idx_calc_formula" rows="2" placeholder="(NIR - Red) / (NIR + Red)" class="form-input font-mono text-[11px] py-1.5"></textarea><p class="text-[11px] text-slate-600 mt-0.5">波段: Blue, Green, Red, NIR, SWIR1, SWIR2 | 函数: abs, sqrt, log, exp</p></div>
+                    <div class="flex items-center gap-2 mb-3"><button onclick="idxCalc.validateFormula()" class="btn-secondary text-[11px] py-1"><i class="fa-solid fa-check"></i> 验证</button><span id="idx-calc-validation-msg" class="text-[11px]"></span></div>
+                    <div class="mb-2"><label class="block text-[11px] font-medium text-gray-600 mb-0.5">输出波段名</label><input id="idx_calc_name" pattern="[A-Za-z0-9_]+" value="CustomIndex" class="form-input text-xs py-1.5"></div>
+                </div>
+                <div class="bg-white p-4 rounded-xl border border-gray-100 shadow-sm">
+                    <div class="section-header text-purple-500"><i class="fa-solid fa-palette"></i> 可视化参数</div>
+                    <div class="grid grid-cols-2 gap-2 mb-2"><div><label class="block text-[11px] text-gray-500 mb-0.5">最小值</label><input id="idx_calc_min" type="number" value="-1" step="0.1" class="form-input text-xs py-1"></div><div><label class="block text-[11px] text-gray-500 mb-0.5">最大值</label><input id="idx_calc_max" type="number" value="1" step="0.1" class="form-input text-xs py-1"></div></div>
+                    <div><label class="block text-[11px] text-gray-500 mb-0.5">配色方案</label><select id="idx_calc_palette" class="form-input text-xs py-1"><option value="green">植被 (白→橙→绿)</option><option value="water">水体 (红→黄→青→蓝)</option><option value="thermal">热力 (蓝→青→绿→黄→红)</option><option value="spectral">光谱 (紫→蓝→绿→黄→红)</option></select></div>
+                </div>
+                <div class="bg-white p-4 rounded-xl border border-gray-100 shadow-sm space-y-2">
+                    <button onclick="idxCalc.preview()" class="btn-primary w-full py-2 text-xs bg-purple-500 hover:bg-purple-600"><i class="fa-solid fa-eye"></i> 预览指数</button>
+                    <button onclick="idxCalc.download()" class="btn-secondary w-full py-2 text-xs"><i class="fa-solid fa-download"></i> 导出 GeoTIFF</button>
+                </div>
+            </div>
+        </aside>
+
+        <!-- 状态消息堆栈 -->
+        <div id="status-stack" class="pointer-events-none fixed bottom-6 right-6 w-96 max-w-[calc(100vw-2rem)] z-[1500] flex flex-col gap-3"></div>
+
+        <!-- 图层管理面板 -->
+        <div id="layer-control" class="hidden absolute top-20 right-2 bg-white rounded-xl shadow-xl p-3 z-[1000] overflow-hidden border border-gray-100">
+            <div class="flex shrink-0 items-center justify-between mb-2 border-b border-gray-100 pb-1.5">
+                <h4 id="layer-panel-handle" class="flex-1 text-[11px] font-bold text-slate-600" title="拖动图层面板"><i class="fa-solid fa-grip-lines mr-1" aria-hidden="true"></i>图层管理</h4>
+                <button onclick="mapManager.clearAllLayers()" class="text-[11px] text-red-400 hover:text-red-600" title="清除所有图层"><i class="fa-solid fa-trash"></i></button>
+            </div>
+            <div id="layer-list" class="min-h-0 space-y-1 overflow-y-auto"></div>
+        </div>
+    </div><!-- /右侧地图区域 -->
+
+    <!-- ==================== 路径设置模态框 ==================== -->
+    <div id="path-settings-modal" class="hidden fixed inset-0 bg-black/40 z-[2000] flex items-center justify-center">
+        <div class="bg-white rounded-2xl shadow-2xl w-[600px] max-w-[90vw] max-h-[90vh] overflow-hidden">
+            <div class="bg-gradient-to-r from-sky1-500 to-sky1-600 text-white px-6 py-4 flex items-center justify-between">
+                <div class="flex items-center gap-3">
+                    <i class="fa-solid fa-folder-open text-2xl"></i>
+                    <div><h3 class="text-lg font-bold">下载路径设置</h3><p class="text-[11px] text-sky1-200">配置数据保存位置</p></div>
+                </div>
+                <button onclick="uiController.hidePathSettings()" class="text-white hover:bg-white/20 p-2 rounded-lg transition-colors"><i class="fa-solid fa-xmark text-xl"></i></button>
+            </div>
+            <div class="p-6 space-y-5">
+                <div class="bg-amber-50 border-l-4 border-amber-300 p-4 rounded-r-lg">
+                    <div class="flex items-start gap-3">
+                        <i class="fa-solid fa-circle-info text-amber-500 mt-0.5"></i>
+                        <div class="text-sm text-gray-600">
+                            <p class="font-bold mb-1">路径填写说明</p>
+                            <ul class="list-disc list-inside space-y-0.5 text-xs">
+                                <li><strong>必须使用绝对路径</strong></li>
+                                <li>Windows: <code class="bg-white px-1 rounded">E:\GEE_Downloads</code></li>
+                                <li>Linux/Mac: <code class="bg-white px-1 rounded">/home/user/gee_data</code></li>
+                                <li>路径不存在时会自动创建</li>
+                            </ul>
+                        </div>
+                    </div>
+                </div>
+                <div class="space-y-2">
+                    <label class="block text-sm font-bold text-gray-700 flex items-center gap-2"><i class="fa-solid fa-folder-open text-sky1-500"></i> 下载根目录</label>
+                    <div class="flex gap-2">
+                        <input type="text" id="path-base" placeholder="例如: E:\Download\GEE_Export" class="flex-1 form-input text-sm py-2">
+                        <button onclick="uiController.selectDownloadFolder('path-base')" class="bg-sky1-500 hover:bg-sky1-600 text-white px-4 py-2 rounded-lg text-sm flex items-center gap-2 transition-colors"><i class="fa-solid fa-folder"></i> 选择</button>
+                    </div>
+                    <p class="text-[11px] text-slate-600"><i class="fa-solid fa-circle-info"></i> 设置基础路径后，所有下载将自动分类保存</p>
+                    <div id="path-preview" class="bg-gray-50 rounded-lg p-2 mt-1"></div>
+                </div>
+            </div>
+            <div class="bg-gray-50 px-6 py-4 flex items-center justify-between border-t border-gray-100">
+                <button onclick="uiController.resetPathConfig()" class="text-gray-500 hover:text-gray-700 text-sm flex items-center gap-1.5 transition-colors"><i class="fa-solid fa-rotate-left"></i> 恢复默认</button>
+                <div class="flex gap-3">
+                    <button onclick="uiController.hidePathSettings()" class="px-4 py-2 text-gray-600 hover:bg-gray-200 rounded-lg transition-colors text-sm">取消</button>
+                    <button onclick="uiController.savePathConfig()" class="bg-sky1-500 hover:bg-sky1-600 text-white px-6 py-2 rounded-lg font-bold text-sm transition-colors flex items-center gap-2"><i class="fa-solid fa-check"></i> 保存配置</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- ==================== 引入模块化 JavaScript ==================== -->
+    <script src="/static/js/api.js?v=2026121301"></script>
+    <script src="/static/js/map-manager.js?v=2026121301"></script>
+    <script src="/static/js/ui-controller-core.js?v=2026121301"></script>
+    <script src="/static/js/ui-task.js?v=2026121301"></script>
+    <script src="/static/js/ui-task-center.js?v=2026121301"></script>
+    <script src="/static/js/ui-timeseries.js?v=2026121701"></script>
+    <script src="/static/js/ui-single-scene.js?v=2026121301"></script>
+    <script src="/static/js/ui-landcover.js?v=2026121301"></script>
+    <script src="/static/js/ui-modis.js?v=2026121301"></script>
+    <script src="/static/js/index-calculator-ui.js?v=2026121301"></script>
+    <script src="/static/js/ui-tiles.js?v=2026121301"></script>
+    <script src="/static/js/ui-bootstrap.js?v=1785294863"></script>
+
+    <!-- 应用初始化 -->
+    <script>
+        function showFatalBanner(message) {
+            document.body.insertAdjacentHTML('beforeend', '<div style="position:fixed;inset:0;z-index:99999;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.55)"><div style="background:#fff;border-radius:16px;padding:32px 40px;max-width:480px;text-align:center;box-shadow:0 20px 60px rgba(0,0,0,.3)"><div style="font-size:48px;margin-bottom:16px">⚠️</div><h2 style="font-size:18px;font-weight:700;margin:0 0 12px;color:#1e293b">初始化失败</h2><p style="font-size:13px;color:#64748b;margin:0 0 8px;line-height:1.5">' + message + '</p><p style="font-size:11px;color:#94a3b8;margin:0">请检查网络连接后刷新页面</p></div></div>');
+        }
+
+        // 步骤卡片折叠
+        function toggleStep(header) {
+            const card = header.closest('.step-card');
+            const body = card.querySelector('.step-body');
+            const chevron = header.querySelector('.step-chevron');
+            body.classList.toggle('collapsed');
+            chevron.style.transform = body.classList.contains('collapsed') ? 'rotate(-90deg)' : '';
+        }
+
+        // 页面加载完成后初始化应用
+        window.addEventListener('DOMContentLoaded', async () => {
+            try {
+                // vendor 缺失时 Leaflet/Chart.js 走异步 CDN 回退，DOMContentLoaded
+                // 时可能尚未加载完。轮询等待最多 10 秒再判死，避免回退成功却误报失败。
+                var waited = 0;
+                while ((typeof L === 'undefined' || typeof Chart === 'undefined') && waited < 10000) {
+                    await new Promise((resolve) => setTimeout(resolve, 200));
+                    waited += 200;
+                }
+                var missing = [];
+                if (typeof L === 'undefined') missing.push('Leaflet');
+                if (typeof Chart === 'undefined') missing.push('Chart.js');
+                if (missing.length) throw new Error('依赖未加载: ' + missing.join('、'));
+                await uiController.initialize();
+                document.addEventListener('change', (ev) => {
+                    if (ev.target?.classList?.contains('idx-cb')) {
+                        uiController.updateScaleHint();
+                    }
+                });
+            } catch (e) {
+                console.error('初始化失败:', e);
+                showFatalBanner(e.message || String(e));
+            }
+        });
+    </script>
+</body>
+</html>
+
+

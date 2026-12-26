@@ -1,0 +1,15 @@
+config.json
+user_config.json
+.env*
+*.pem
+*.key
+*credentials*.json
+__pycache__/
+*.pyc
+data/
+logs/
+*.log
+*.db*
+*.tif
+*.part
+.DS_Store
